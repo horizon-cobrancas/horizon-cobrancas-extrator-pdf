@@ -255,6 +255,10 @@ async def extract_condominio21(file: UploadFile = File(...)):
     expected_filters = (
         "mes: todos unidade: todas grupo/classe: todas cobranca: todas imobiliaria: todas"
     )
+    expected_report_note = (
+        "obs: a inadimplencia apresentada e para simples conferencia dos "
+        "lancamentos originais, nao representa a inadimplencia atual."
+    )
     zero_totals = lambda: [Decimal("0.00") for _ in range(5)]
 
     charges = []
@@ -272,6 +276,7 @@ async def extract_condominio21(file: UploadFile = File(...)):
     grand_totals = zero_totals()
     unit_count = 0
     header_signature = None
+    report_note_present = None
     grand_total_seen = False
     reported_grand_total = None
     honor_amount = None
@@ -361,23 +366,38 @@ async def extract_condominio21(file: UploadFile = File(...)):
                 if page_signature != header_signature:
                     raise_condominio21_layout_error("cabeçalho mudou entre as páginas", page_number)
 
+            table_header_index = common_header_end
+            page_has_report_note = (
+                len(lines) > table_header_index
+                and normalize_layout_text(lines[table_header_index]) == expected_report_note
+            )
+            if report_note_present is None:
+                report_note_present = page_has_report_note
+            elif page_has_report_note != report_note_present:
+                raise_condominio21_layout_error("observação do cabeçalho mudou entre as páginas", page_number)
+            if page_has_report_note:
+                table_header_index += 1
+
             has_table_header = (
-                len(lines) > common_header_end
-                and normalize_layout_text(lines[common_header_end]) == expected_table_header
+                len(lines) > table_header_index
+                and normalize_layout_text(lines[table_header_index]) == expected_table_header
             )
             if has_table_header:
-                header_end = common_header_end + 1
+                header_end = table_header_index + 1
             elif grand_total_seen and class_summary_started and not class_summary_finished:
                 # O resumo por classe pode continuar na página seguinte sem repetir
                 # o cabeçalho da tabela principal nem o cabeçalho das classes.
-                header_end = common_header_end
+                header_end = table_header_index
+            elif grand_total_seen and class_summary_finished and stats_stage == 0:
+                # Os três contadores finais também podem ocupar uma página própria.
+                header_end = table_header_index
             elif (
                 page_number == page_count
-                and len(lines) > common_header_end
-                and grand_total_pattern.match(lines[common_header_end])
+                and len(lines) > table_header_index
+                and grand_total_pattern.match(lines[table_header_index])
             ):
                 # Relatórios extensos podem reservar a última página apenas ao resumo.
-                header_end = common_header_end
+                header_end = table_header_index
             else:
                 raise_condominio21_layout_error("colunas da tabela alteradas ou ausentes", page_number)
 
